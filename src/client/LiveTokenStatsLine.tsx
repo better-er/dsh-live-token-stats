@@ -18,7 +18,7 @@
 
 import { Fragment, memo, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { CSSProperties, ReactNode } from 'react'
+import type { CSSProperties, ReactNode, RefObject } from 'react'
 import {
   IconClockOutlineRegular,
   IconCompareSplitOutlineRegular,
@@ -28,7 +28,9 @@ import {
   useDismissOnOutsidePointer,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-session-stats/client'
 import type { LiveTokenStatsProjection } from '../projection.ts'
+import { usePatchActivityTps } from './patchActivityTps.ts'
 
 /** 一个统计指标：详情面板里的一行，也是外显胶囊的候选。 */
 interface StatItem {
@@ -177,6 +179,9 @@ export const LiveTokenStatsLine = memo(function LiveTokenStatsLine({
   sessionId,
 }: LiveTokenStatsLineProps) {
   const live = useProjection('liveTokenStats') as LiveTokenStatsProjection | undefined
+  const sessionStats = useProjection('sessionStats')
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  usePatchActivityTps(containerRef, sessionStats)
   const active = live?.active ?? null
   const lastSettled = live?.lastSettled ?? null
   const liveSnap = useLiveSnapshot(sessionId, active !== null)
@@ -253,7 +258,7 @@ export const LiveTokenStatsLine = memo(function LiveTokenStatsLine({
   if (items.length === 0) {
     // 空态占位：没有任何 step 数据时也渲染一行，让用户能确认插件还活着。
     // 会话刚打开且从未产生过任何 step 时，投影里 active 与 lastSettled 均为空。
-    return <LiveStatsPill items={[{ label: '空闲', value: '发起对话后显示实时速度 / 输出 / 首字延迟' }]} detailed={false} />
+    return <LiveStatsPill containerRef={containerRef} items={[{ label: '空闲', value: '发起对话后显示实时速度 / 输出 / 首字延迟' }]} detailed={false} />
   }
 
   // 外显固定两个槽位：上格在生成中是实时速度或首字延迟，空闲时给上次结算的平均速度；下格是输出。
@@ -287,7 +292,7 @@ export const LiveTokenStatsLine = memo(function LiveTokenStatsLine({
     summary.push({ label: '输出', value: `${liveSnap?.exact === true ? '' : '~'}${formatInt(liveSnap?.outputTokens ?? 0)} token` })
   }
 
-  return <LiveStatsPill items={items} headline={summary} detailed={true} />
+  return <LiveStatsPill containerRef={containerRef} items={items} headline={summary} detailed={true} />
 })
 
 /**
@@ -484,10 +489,12 @@ const SUMMARY_COUNT = 2
  * @param props 全部读数，以及是否可展开详情；空态占位行不可展开。
  */
 const LiveStatsPill = memo(function LiveStatsPill({
+  containerRef,
   items,
   headline,
   detailed,
 }: {
+  containerRef: RefObject<HTMLDivElement>
   items: StatItem[]
   /** 外显的两个槽位；缺省时退回 items 的前两个。 */
   headline?: StatItem[]
@@ -519,7 +526,7 @@ const LiveStatsPill = memo(function LiveStatsPill({
   ))
 
   return (
-    <div data-dsh-live-token-stats="true" style={ROOT_STYLE}>
+    <div ref={containerRef} data-dsh-live-token-stats="true" style={ROOT_STYLE}>
       <span style={ANCHOR_STYLE}>
         <button
           ref={rootRef}
