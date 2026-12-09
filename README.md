@@ -15,6 +15,7 @@ DeepSeek Harness 经常会看起来像卡住了，只显示**深度潜水中**�
 - **偏差对账与系统误差**：输出 token 估算与官方 usage 双字段并列，结算后由 usage 校准，偏差如实显示。工具调用因官方额外计费消息模板与调用 id，本地估算会低于实际值——实测单工具约 +40\~60 token、双工具约 +70\~80 token；纯文本与推理输出偏差约 0\~2 token。
 - **实时通道**：dsh 0.1.5-rc.2 起会话投影只在 step 结束时随 `assistant/message.stream` 一次性回放，实时数据改由主机拦截 `llm/stream` 瀑布流累计，经插件自注册的 `/dsh-live-token-stats` RPC 通道按 `client-request/server-response` 信封提供给浏览器。该通道复用 connection 的 Host/Origin 校验与浏览器鉴权，信任边界与官方 RPC 一致，因此远端部署下任何已鉴权浏览器也能读到本会话的实时快照。
 - **轮询节奏**：模型生成中约 10 Hz，step 仍在但生成已停的工具阶段约 2 Hz，空闲 5 秒一次兜底探测。
+- **改写原生胶囊外显 TPS**：不接管槽位、不覆写内置样式，仅在同一 `composer` 停靠区下将原生 `activity` 会话统计胶囊外显的 TPS 文本替换为计入 TTFT 的全会话平均速度 `decodeTokens ÷ (decodeMs + ttftMs)` 并以蓝灰混合色轻微区分；原生胶囊外观、设置同步与点击后的「会话统计」详情面板保持完全原样，卸载插件时自动还原。
 
 ## 它长什么样
 
