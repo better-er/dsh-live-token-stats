@@ -3,7 +3,7 @@
  * - 不接管槽位、不复制原生组件与 CSS，完全保留原生胶囊样式、Tooltip、设置同步与点击后的详情面板；
  * - 仅在同一 `[data-composer-dock]` 内定位原生 `[data-composer-stat="activity"]` 的速度文本节点，
  *   将其替换为计入 TTFT 的全会话平均速度 `decodeTokens / (decodeMs + ttftMs)` 并以蓝灰混合色轻微区分；
- * - 不移走或包裹 React 持有的文本节点（仅置空其 `data` 并在其后插入同级 `<span>`），
+ * - 不移走或包裹 React 持有的文本节点，仅置空其 `data` 并在其后插入同级 `<span>`，
  *   卸载或无数据时原样还原文本节点并移除标记元素，避免与 React 协调冲突。
  *
  * @module dsh-live-token-stats/client/patchActivityTps
@@ -41,8 +41,8 @@ export function formatActivityTps(tps: number): string {
 
 /**
  * 在原生 `[data-composer-stat="activity"]` 中定位承载 TPS 的文本节点。
- * - Detailed 模式下位于分隔符 `·`（`span[aria-hidden="true"]`）之后；
- * - Compact 模式下位于图标 `<svg>` 后的标签容器内，且文本含数字与 `/`（兼容各语言单位，如 `tok/s`、`jetons/s`、`ток/с`）。
+ * - Detailed 模式下位于分隔符 `·` 这个 `span[aria-hidden="true"]` 之后；
+ * - Compact 模式下位于图标 `<svg>` 后的标签容器内，且文本含数字与 `/`，兼容 `tok/s`、`jetons/s`、`ток/с` 等各语言单位。
  */
 export function findActivityTpsTextNode(
   activityEl: Element,
@@ -89,7 +89,7 @@ export function restoreActivityTps(
 }
 
 /**
- * 将 `activityEl` 中外显的 TPS 文本改写为 `avgTpsStr`（保留原生语言单位），
+ * 将 `activityEl` 中外显的 TPS 文本改写为 `avgTpsStr`，保留原生语言单位，
  * 若 `avgTpsStr` 为 null 或未找到速度文本节点则还原。
  */
 export function applyActivityTpsPatch(
@@ -133,7 +133,7 @@ export function applyActivityTpsPatch(
 
 /**
  * 监听同一 `[data-composer-dock]` 下的原生 `activity` 胶囊，将其外显 TPS 改写为含 TTFT 平均速度。
- * 忽略本插件自身节点（`containerRef`）的流式高频变更，仅响应原生胶囊的变化，卸载时自动还原。
+ * 忽略本插件自身 `containerRef` 节点的流式高频变更，仅响应原生胶囊的变化，卸载时自动还原。
  */
 export function usePatchActivityTps(
   containerRef: RefObject<HTMLElement>,
