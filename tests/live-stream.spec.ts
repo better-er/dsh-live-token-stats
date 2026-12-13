@@ -9,8 +9,7 @@
 import { describe, expect, it } from 'vitest'
 import { LiveTokenRateTracker, installHostLiveStream } from '../src/live-stream.ts'
 import { ESTIMATOR_DEFAULTS, type EstimatorSpec } from '../src/estimator.ts'
-import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
+import { ToolCallId, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 
 const SPEC: Readonly<EstimatorSpec> = { ...ESTIMATOR_DEFAULTS, tokenizerMode: 'density' }
 const BPE_SPEC: Readonly<EstimatorSpec> = { ...ESTIMATOR_DEFAULTS, tokenizerMode: 'bpe' }
