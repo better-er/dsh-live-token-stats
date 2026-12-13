@@ -1,5 +1,5 @@
 /**
- * rpc-channel 的单元测试：伪造 connection 与 webServer 作用域，覆盖鉴权、路由、信封与限长分支。
+ * rpc-channel 的单元测试：伪造 webServer 作用域，覆盖路由准入声明、端点、信封与限长分支。
  */
 
 import { describe, expect, it } from 'vitest'
@@ -9,6 +9,7 @@ import { mountRpcChannel, type RpcChannelResult } from '../src/rpc-channel.ts'
 interface RegisteredRoute {
   kind: 'prefix'
   path: string
+  auth?: 'required'
   handler: (req: FakeRequest, res: FakeResponse) => void | Promise<void>
 }
 
@@ -79,11 +80,9 @@ function makeResponse(): FakeResponse {
 /** 挂载一条通道并返回 webServer 收到的路由。 */
 function mount(
   handler: (endpoint: string, payload: unknown, signal: AbortSignal) => Promise<RpcChannelResult>,
-  rejection?: 401 | 403,
 ): RegisteredRoute {
   let route: RegisteredRoute | undefined
   const scope = {
-    connection: { requestRejection: (): 401 | 403 | undefined => rejection },
     webServer: {
       register(registered: RegisteredRoute): () => void {
         route = registered
@@ -127,12 +126,10 @@ describe('mountRpcChannel', () => {
     expect(res.listeners.get('close') ?? []).toHaveLength(0)
   })
 
-  it('鉴权拒绝直接回 401', async () => {
-    const route = mount(okHandler, 401)
-    const res = makeResponse()
-    await route.handler(makeRequest({ body: envelope() }), res)
-    expect(res.statusCode).toBe(401)
-    expect(res.body).toBe('unauthorized')
+  it('路由显式声明 required 准入，鉴权由 webServer 在进入 handler 前完成', () => {
+    const route = mount(okHandler)
+    expect(route.auth).toBe('required')
+    expect(route.path).toBe('/dsh-live-token-stats')
   })
 
   it('方法不符或路径不匹配统一 404', async () => {

@@ -10,7 +10,10 @@ import { describe, expect, it } from 'vitest'
 import { LiveTokenRateTracker, installHostLiveStream } from '../src/live-stream.ts'
 import { ESTIMATOR_DEFAULTS, type EstimatorSpec } from '../src/estimator.ts'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
+import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
+
+/** 品牌化工具调用 id：测试只需字符串恒等，断言即可，不引入运行时构造器。 */
+const toolCallId = (value: string): ToolCallId => value as ToolCallId
 
 const SPEC: Readonly<EstimatorSpec> = { ...ESTIMATOR_DEFAULTS, tokenizerMode: 'density' }
 const BPE_SPEC: Readonly<EstimatorSpec> = { ...ESTIMATOR_DEFAULTS, tokenizerMode: 'bpe' }
@@ -20,7 +23,7 @@ function textDelta(text: string): StreamChunk {
 }
 
 function toolCallDelta(argumentsDelta: string): StreamChunk {
-  return { type: 'tool-call-delta', index: 0, id: ToolCallId('call-1'), name: 'write', argumentsDelta }
+  return { type: 'tool-call-delta', index: 0, id: toolCallId('call-1'), name: 'write', argumentsDelta }
 }
 
 /** density 模式：33 个 ASCII 为 9.9 token，保留未取整值。 */
@@ -42,7 +45,7 @@ describe('LiveTokenRateTracker', () => {
   it('忽略非 delta 块与空 delta', () => {
     const t = new LiveTokenRateTracker(SPEC)
     t.fold(SESSION, { type: 'block-start', index: 0, blockType: 'text' }, 1000)
-    t.fold(SESSION, { type: 'tool-call-delta', index: 0, id: ToolCallId(''), argumentsDelta: '' }, 1000)
+    t.fold(SESSION, { type: 'tool-call-delta', index: 0, id: toolCallId(''), argumentsDelta: '' }, 1000)
     expect(t.snapshot(SESSION, 10000).tokensPerSecond).toBeUndefined()
   })
 
@@ -262,7 +265,7 @@ describe('LiveTokenRateTracker', () => {
 
   it('BPE 模式：tool-call 首帧携带的 name 计入输出', () => {
     const t = new LiveTokenRateTracker(BPE_SPEC)
-    t.fold(SESSION, { type: 'tool-call-delta', index: 0, id: ToolCallId('call-1'), name: 'write_file', argumentsDelta: '' }, 1000)
+    t.fold(SESSION, { type: 'tool-call-delta', index: 0, id: toolCallId('call-1'), name: 'write_file', argumentsDelta: '' }, 1000)
     const snap = t.snapshot(SESSION, 1000)
     expect(snap.tokensPerSecond).toBeDefined()
     expect(snap.tokensPerSecond!).toBeGreaterThan(0)
@@ -271,8 +274,8 @@ describe('LiveTokenRateTracker', () => {
   it('BPE 模式：同一调用每帧都带 name 时只计一次，不重复累加', () => {
     const t = new LiveTokenRateTracker(BPE_SPEC)
     // DSH 的 llm/stream 对同一工具调用的每个 delta 帧都携带 name，官方只按一次计费。
-    t.fold(SESSION, { type: 'tool-call-delta', index: 0, id: ToolCallId('call-1'), name: 'write', argumentsDelta: '{"a":' }, 1000)
-    t.fold(SESSION, { type: 'tool-call-delta', index: 0, id: ToolCallId('call-1'), name: 'write', argumentsDelta: '1}' }, 1100)
+    t.fold(SESSION, { type: 'tool-call-delta', index: 0, id: toolCallId('call-1'), name: 'write', argumentsDelta: '{"a":' }, 1000)
+    t.fold(SESSION, { type: 'tool-call-delta', index: 0, id: toolCallId('call-1'), name: 'write', argumentsDelta: '1}' }, 1100)
     // 全部样本合计 = 解码后参数 token + 一次 name；若重复累加会多出 tokenCount('write')。
     const snap = t.snapshot(SESSION, 1110)
     expect(snap.tokensPerSecond).toBeDefined()
@@ -283,8 +286,8 @@ describe('LiveTokenRateTracker', () => {
 
   it('BPE 模式：同轮多个同名调用各计一次 name', () => {
     const t = new LiveTokenRateTracker(BPE_SPEC)
-    t.fold(SESSION, { type: 'tool-call-delta', index: 0, id: ToolCallId('call-1'), name: 'write', argumentsDelta: '{"a":1}' }, 1000)
-    t.fold(SESSION, { type: 'tool-call-delta', index: 1, id: ToolCallId('call-2'), name: 'write', argumentsDelta: '{"b":2}' }, 1100)
+    t.fold(SESSION, { type: 'tool-call-delta', index: 0, id: toolCallId('call-1'), name: 'write', argumentsDelta: '{"a":1}' }, 1000)
+    t.fold(SESSION, { type: 'tool-call-delta', index: 1, id: toolCallId('call-2'), name: 'write', argumentsDelta: '{"b":2}' }, 1100)
     const snap = t.snapshot(SESSION, 1110)
     expect(snap.tokensPerSecond).toBeDefined()
     expect(snap.tokensPerSecond!).toBeGreaterThan(0)

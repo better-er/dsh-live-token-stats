@@ -136,7 +136,7 @@ export function applyActivityTpsPatch(
  * 忽略本插件自身节点（`containerRef`）的流式高频变更，仅响应原生胶囊的变化，卸载时自动还原。
  */
 export function usePatchActivityTps(
-  containerRef: RefObject<HTMLElement>,
+  containerRef: RefObject<HTMLElement | null>,
   stats: SessionStatsLike | undefined,
 ): void {
   const avgTps = stats !== undefined ? computeAvgTpsWithTtft(stats) : null

@@ -494,7 +494,7 @@ const LiveStatsPill = memo(function LiveStatsPill({
   headline,
   detailed,
 }: {
-  containerRef: RefObject<HTMLDivElement>
+  containerRef: RefObject<HTMLDivElement | null>
   items: StatItem[]
   /** 外显的两个槽位；缺省时退回 items 的前两个。 */
   headline?: StatItem[]

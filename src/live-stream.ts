@@ -636,8 +636,7 @@ export function installHostLiveStream(
     { global: true, prepend: true },
   )
 
-  // 在共享连接传输上挂载客户端拉取用的 RPC 通道。
-  // dsh 0.1.5 的 connection.rpc.handle 在登记路由时解析 webServer 会抛 without inject，改为插件自注册通道。
+  // 在 webServer 上挂载客户端拉取用的 RPC 通道；路由准入（auth: required）由 webServer 负责。
   const settle = createSettleSource(ctx, spec)
   mountRpcChannel(ctx, '/dsh-live-token-stats', createLiveStreamRpcHandler(tracker, settle))
 

@@ -1,10 +1,11 @@
 /**
- * 在 webServer 上自注册一条 connection 风格的 RPC 通道。
+ * 在 webServer 上自注册一条 RPC 风格的通道。
  *
- * dsh 0.1.5 的 connection.rpc.handle 会在登记路由时解析 webServer，实测任何插件上下文都抛 `cannot get property "webServer" without inject`；官方发行包内没有 handle 的调用点，dsh-api-gateway 用的是 rpc.intercept。
- * 因此这里直接向 webServer 注册 prefix 路由，复用 connection.requestRejection 的 Host 校验与浏览器鉴权，并实现同样的 client-request/server-response 信封。
+ * dsh 0.2.2-rc.2 起，webServer 路由自带准入：`auth` 默认为 `required`，Host/来源校验与浏览器凭据校验在进入 handler 之前完成，
+ * 并通过可选末位参数把准入 Peer 交给 handler；Connection 侧的 `requestRejection` 已随之移除，0.3.0 不再提供。
+ * 因此这里只注册一条显式 `auth: 'required'` 的 prefix 路由，并实现 client-request/server-response 信封。
  *
- * 本文件与 better-er/dsh-classic-coding 的 src/rpc-channel.ts 同源，鉴权与信封逻辑逐字一致，此处源自该仓库。改动任一侧的鉴权、端点解析或信封语义时，必须同步另一侧。
+ * 本文件与 better-er/dsh-classic-coding 的 src/rpc-channel.ts 同源，端点解析与信封逻辑逐字一致，此处源自该仓库。改动任一侧的端点解析或信封语义时，必须同步另一侧。
  * 已知差异：上游额外做 content-type 白名单与 content-length 预检，请求体上限为 300MiB；本插件载荷只有 snapshot 信封，保留 8MiB 上限。
  *
  * @module dsh-live-token-stats/rpc-channel
@@ -24,18 +25,15 @@ export type RpcChannelHandler = (
   signal: AbortSignal,
 ) => Promise<RpcChannelResult>
 
-/** webServer 服务的最小面，仅注册 prefix 路由。 */
+/** webServer 服务的最小面，仅注册需要准入的 prefix 路由。 */
 interface WebServerFace {
   register(route: {
     kind: 'prefix'
     path: string
-    handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+    /** 路由准入规则；webServer 的默认值就是 required。 */
+    auth?: 'required'
+    handler: (req: IncomingMessage, res: ServerResponse, peer?: unknown) => void | Promise<void>
   }): () => void
-}
-
-/** connection 服务的最小面，仅用请求信任判定。 */
-interface ConnectionFace {
-  requestRejection(request: { headers: IncomingMessage['headers'] }): 401 | 403 | undefined
 }
 
 /** 可注入上下文的最小面。 */
@@ -45,7 +43,6 @@ interface Injectable {
 
 /** 注入作用域的最小面。 */
 interface Scope {
-  connection: ConnectionFace
   webServer: WebServerFace
   effect(callback: () => (() => void) | undefined, label: string): unknown
 }
@@ -56,19 +53,20 @@ const SEGMENT = /^[A-Za-z0-9_$.-]+$/
 const MAX_BODY_BYTES = 8 * 1024 * 1024
 
 /**
- * 挂载一条 RPC 通道。webServer 或 connection 缺席时不挂载，其余功能不受影响。
+ * 挂载一条 RPC 通道。webServer 缺席时不挂载，其余功能不受影响。
  * @param ctx - 插件上下文。
  * @param channel - 绝对通道前缀，例如 /dsh-live-token-stats。
  * @param handler - 端点处理器。
  */
 export function mountRpcChannel(ctx: Injectable, channel: string, handler: RpcChannelHandler): void {
-  ctx.inject(['connection', 'webServer'], (raw) => {
+  ctx.inject(['webServer'], (raw) => {
     const scope = raw as Scope
     scope.effect(
       () => scope.webServer.register({
         kind: 'prefix',
         path: channel,
-        handler: (req, res) => serve(scope.connection, channel, handler, req, res),
+        auth: 'required',
+        handler: (req, res) => serve(channel, handler, req, res),
       }),
       `${channel}: rpc channel`,
     )
@@ -76,26 +74,18 @@ export function mountRpcChannel(ctx: Injectable, channel: string, handler: RpcCh
 }
 
 /**
- * 处理一次 HTTP 请求：信任与鉴权、端点解析、信封校验、结果回写。
- * @param connection - connection 服务，用其信任判定。
+ * 处理一次 HTTP 请求：端点解析、信封校验、结果回写。信任与鉴权已由路由准入完成。
  * @param channel - 本通道前缀。
  * @param handler - 端点处理器。
  * @param req - node 请求。
  * @param res - node 响应。
  */
 async function serve(
-  connection: ConnectionFace,
   channel: string,
   handler: RpcChannelHandler,
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
-  const rejection = connection.requestRejection(req)
-  if (rejection !== undefined) {
-    res.writeHead(rejection)
-    res.end(rejection === 401 ? 'unauthorized' : 'forbidden')
-    return
-  }
   if (req.method !== 'POST') return missing(res)
   const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
   const prefix = `${channel}/`
