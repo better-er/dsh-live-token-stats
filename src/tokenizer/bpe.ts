@@ -1,12 +1,9 @@
 /**
  * DeepSeek V4 字节级 BPE 的纯函数实现，与 HF transformers 的 `encode(add_special_tokens=false)` 逐 token id 对齐。
  *
- * 流程：先做 added tokens 的最长前缀匹配，trie 命中且 special=true 时直接输出该 token id，其余命中视为普通文本。
+ * 流程：先做 added tokens 的最长前缀匹配，trie 命中时直接输出该 token id，与 HF Rust tokenizers 的 AddedVocabulary 语义一致。
  * 然后走 pre_tokenizer，即三条 Isolated Split 加 ByteLevel，再在每段内按 merges rank 迭代合并，最后返回 token id 序列。
  * 数据来自 src/tokenizer/data.ts，由官方 HF tokenizer.json 离线导出。
- *
- * 注：与 transformers 的差异仅在 non-special added token，它们命中后依然按普通文本走完整 BPE，tokenizers 的 split 默认 true 即递归 tokenize 该区间，不产生独占 token id。
- * 已实测 ` response` 输出 BPE 的 4256 而非 128822。
  *
  * @module dsh-live-token-stats/tokenizer/bpe
  */
@@ -161,8 +158,8 @@ export type TokenSegment =
 
 /**
  * 先做 added token 最长前缀匹配再分段。
- * 命中且 special=true 的 token 作为独立 added 段并直接输出其 id，其余文本正常走 pre-tokenize 成 bpe 段。
- * non-special 命中与普通文本等价，transformers 对它递归 tokenize，已实测逐 id 一致。
+ * 命中的 added token 无论 special 真假均作为独立 added 段并直接输出其 id，与 HF Rust tokenizers 一致；
+ * 其余文本正常走 pre-tokenize 成 bpe 段。
  * 返回的段序列按原文顺序交替，空输入返回空数组。
  */
 export function splitWithAdded(text: string): TokenSegment[] {
@@ -179,7 +176,7 @@ export function splitWithAdded(text: string): TokenSegment[] {
   }
   while (i < cps.length) {
     const m = matchAddedAt(cps, i, trie)
-    if (m !== null && m.special) {
+    if (m !== null) {
       flushBpe(segStart, i)
       out.push({ kind: 'added', text: cps.slice(i, i + m.len).join(''), id: m.id })
       i += m.len

@@ -18,33 +18,51 @@ describe('estimateAssistantMessage', () => {
     expect(r.actual).toBeUndefined()
   })
 
-  it('工具参数按解码后内容计数，name 另计一次', () => {
+  it('工具调用按原生 DSML 协议还原计数，参数值经反转义', () => {
     const stream = [{
       type: 'tool-call-chunks', time0: 1000, index: 0, dt: [1],
       id: 'call-1', name: 'write', args: ['{"content": "a\\nb"}'],
     }]
     const r = estimateAssistantMessage({ stream }, BPE)
-    expect(r.estimated).toBe(tokenCount('{"content": "a\nb"}') + tokenCount('write'))
+    expect(r.estimated).toBe(tokenCount(
+      '\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="write">\n<｜DSML｜ parameter name="content" string="true">a\nb</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>',
+    ))
   })
 
-  it('同一调用多帧只计一次 name', () => {
+  it('同一调用多帧只计一次 invoke 与 name', () => {
     const stream = [{
       type: 'tool-call-chunks', time0: 1000, index: 0, dt: [1, 1, 1],
       id: 'call-1', name: 'write', args: ['{"a"', ':1', '}'],
     }]
     const r = estimateAssistantMessage({ stream }, BPE)
-    expect(r.estimated).toBe(tokenCount('{"a":1}') + tokenCount('write'))
+    expect(r.estimated).toBe(tokenCount(
+      '\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="write">\n<｜DSML｜ parameter name="a" string="false">1</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>',
+    ))
   })
 
-  it('多个同名调用各计一次 name', () => {
+  it('多个同名调用共用一个容器并各计一次 invoke', () => {
     const stream = [
       { type: 'tool-call-chunks', time0: 1000, index: 0, dt: [1], id: 'call-1', name: 'write', args: ['{"a":1}'] },
       { type: 'tool-call-chunks', time0: 2000, index: 1, dt: [1], id: 'call-2', name: 'write', args: ['{"b":2}'] },
     ]
     const r = estimateAssistantMessage({ stream }, BPE)
-    expect(r.estimated).toBe(
-      tokenCount('{"a":1}') + tokenCount('write') + tokenCount('{"b":2}') + tokenCount('write'),
-    )
+    expect(r.estimated).toBe(tokenCount(
+      '\n\n<｜DSML｜ calls>\n'
+      + '<｜DSML｜ invoke name="write">\n<｜DSML｜ parameter name="a" string="false">1</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n'
+      + '<｜DSML｜ invoke name="write">\n<｜DSML｜ parameter name="b" string="false">2</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n'
+      + '</｜DSML｜ calls>',
+    ))
+  })
+
+  it('正文句号后接工具调用保留跨段 BPE 合并', () => {
+    const stream = [
+      { type: 'text-chunks', time0: 1000, index: 0, dt: [], texts: ['中文。'] },
+      { type: 'tool-call-chunks', time0: 1010, index: 1, dt: [], id: 'c1', name: 'read', args: ['{"a":1}'] },
+    ]
+    const r = estimateAssistantMessage({ stream }, BPE)
+    expect(r.estimated).toBe(tokenCount(
+      '中文。\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="read">\n<｜DSML｜ parameter name="a" string="false">1</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>',
+    ))
   })
 
   it('usage 取实际值并置 exact，流内 usage 同样识别', () => {
@@ -57,6 +75,23 @@ describe('estimateAssistantMessage', () => {
     expect(r.estimated).toBe(tokenCount('hi'))
     expect(r.actual).toBe(42)
     expect(r.exact).toBe(true)
+  })
+
+  it('思考结束后切到正文或工具调用时补计 </think>，仅含思考中断时不误计', () => {
+    const withText = estimateAssistantMessage({
+      stream: [
+        { type: 'reasoning-chunks', time0: 1000, index: 0, dt: [], texts: ['先想一下'] },
+        { type: 'text-chunks', time0: 1010, index: 1, dt: [], texts: ['好了'] },
+      ],
+    }, BPE)
+    expect(withText.estimated).toBe(tokenCount('先想一下') + tokenCount('</think>') + tokenCount('好了'))
+
+    const reasoningOnly = estimateAssistantMessage({
+      stream: [
+        { type: 'reasoning-chunks', time0: 1000, index: 0, dt: [], texts: ['中途被打断'] },
+      ],
+    }, BPE)
+    expect(reasoningOnly.estimated).toBe(tokenCount('中途被打断'))
   })
 
   it('density 模式逐段累加不取整，与实时通道同口径', () => {

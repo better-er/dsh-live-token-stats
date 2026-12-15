@@ -12,6 +12,7 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { estimateTextTokens, type EstimatorSpec } from './estimator.ts'
 import { tokenCount } from './tokenizer/bpe.ts'
+import { DsmlToolCallFormatter } from './tokenizer/dsml.ts'
 import { EMPTY_UNESCAPE, unescapeFeed, type UnescapeState } from './tokenizer/unescape.ts'
 
 let compactStreamDebugEnabled = false
@@ -154,9 +155,10 @@ export interface SettledEstimate {
 
 /**
  * 对一条 assistant/message 的紧凑流做一次估算，口径与实时通道一致：
- * bpe 模式把文本与反转义后的工具参数按到达顺序拼接后整段分词一次，与逐帧增量逐 token 相同；
- * density 模式按每个成员逐段累加未取整值，与实时通道的逐帧口径相同，结算瞬间不再出现系统性跳变。
- * 工具名按调用 id 去重各计一次。usage 到达后不再累加后续 delta。
+ * bpe 模式把推理、`</think>`、正文与经 DsmlToolCallFormatter 还原的官方 DSML 工具调用文本按到达顺序拼成整段后一次分词，
+ * 完整保留跨标签与跨段边界的 BPE 合并，与实时单通道增量分词逐 token 一致；
+ * density 模式按每个成员逐段累加未取整值，工具名按调用 id 去重各计一次，与实时通道同口径。
+ * usage 到达后不再累加后续 delta。
  */
 export function estimateAssistantMessage(
   data: AssistantMessageData,
@@ -165,10 +167,13 @@ export function estimateAssistantMessage(
   const turn = typeof data.turn === 'number' ? data.turn : -1
   const step = typeof data.step === 'number' ? data.step : -1
   let text = ''
+  let seenReasoning = false
+  let thinkClosed = false
   // density 与实时通道同口径：逐段累加未取整值，只在展示时取整。
   let densityTokens = 0
   const calls: { id: string; name: string }[] = []
   let esc: UnescapeState = { ...EMPTY_UNESCAPE }
+  const dsml = spec.tokenizerMode === 'bpe' ? new DsmlToolCallFormatter() : null
   let actual: number | undefined
   let exact = false
   if (Array.isArray(data.stream)) {
@@ -182,19 +187,39 @@ export function estimateAssistantMessage(
       if (exact || !isDeltaChunk(chunk)) continue
       const delta = deltaText(chunk)
       if (chunk.type === 'tool-call-delta') {
-        const name = chunk.name
-        if (typeof name === 'string' && name.length > 0 && !calls.some((call) => call.id === chunk.id)) {
-          calls.push({ id: chunk.id, name })
-        }
-        if (delta.length > 0) {
-          const decoded = unescapeFeed(esc, delta)
-          esc = decoded.state
-          if (spec.tokenizerMode === 'density') densityTokens += estimateTextTokens(decoded.text, spec)
-          else text += decoded.text
+        if (dsml !== null) {
+          const piece = dsml.feed(String(chunk.id ?? ''), chunk.name, delta)
+          if (piece.length > 0) {
+            if (seenReasoning && !thinkClosed) {
+              thinkClosed = true
+              text += '</think>'
+            }
+            text += piece
+          }
+        } else {
+          const name = chunk.name
+          if (typeof name === 'string' && name.length > 0 && !calls.some((call) => call.id === chunk.id)) {
+            calls.push({ id: chunk.id, name })
+          }
+          if (delta.length > 0) {
+            const decoded = unescapeFeed(esc, delta)
+            esc = decoded.state
+            densityTokens += estimateTextTokens(decoded.text, spec)
+          }
         }
       } else if (delta.length > 0) {
-        if (spec.tokenizerMode === 'density') densityTokens += estimateTextTokens(delta, spec)
-        else text += delta
+        if (spec.tokenizerMode === 'density') {
+          densityTokens += estimateTextTokens(delta, spec)
+        } else if (chunk.type === 'reasoning-delta') {
+          seenReasoning = true
+          text += delta
+        } else {
+          if (seenReasoning && !thinkClosed) {
+            thinkClosed = true
+            text += '</think>'
+          }
+          text += delta
+        }
       }
     }
   }
@@ -203,8 +228,14 @@ export function estimateAssistantMessage(
     actual = usage.outputTokens
     exact = true
   }
-  let estimated = spec.tokenizerMode === 'bpe' ? (text.length > 0 ? tokenCount(text) : 0) : densityTokens
-  for (const call of calls) estimated += toolNameTokenCount(call.name, spec)
+  let estimated: number
+  if (dsml !== null) {
+    text += dsml.closeContainer()
+    estimated = text.length > 0 ? tokenCount(text) : 0
+  } else {
+    estimated = densityTokens
+    for (const call of calls) estimated += toolNameTokenCount(call.name, spec)
+  }
   const value: SettledEstimate = { turn, step, estimated, exact }
   return actual === undefined ? value : { ...value, actual }
 }

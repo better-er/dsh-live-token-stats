@@ -26,7 +26,7 @@ import type { RpcChannelHandler } from './rpc-channel.ts'
 import { transportError } from '@deepseek-ai/dsh-client-connection'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { estimateTextTokens, type EstimatorSpec } from './estimator.ts'
-import { tokenCount } from './tokenizer/bpe.ts'
+import { DsmlToolCallFormatter } from './tokenizer/dsml.ts'
 import {
   EMPTY_INCREMENTAL,
   incrementalFeed,
@@ -118,11 +118,17 @@ interface RateCell {
   lastSampleAt: number
   /** 本会话当前存活的 llm/stream 数；0 表示无流在生成，此时冻结停顿并令 generating 为 false。 */
   activeStreams: number
-  /** 该会话的 BPE 增量切分状态，density 模式保持初始态。 */
+  /** 该会话的 BPE 增量切分状态，reasoning、`</think>`、正文与 DSML 还原文本共用同一条流。 */
   inc: IncrementalState
-  /** tool-call 参数反转义的悬空尾部，跨帧维护于 cell.esc。 */
+  /** bpe 模式下 tool-call 的流式 DSML 纯文本还原器，与整段结算同口径。 */
+  dsml: DsmlToolCallFormatter
+  /** bpe 模式下本 step 是否已收到过非空 reasoning-delta。 */
+  seenReasoning: boolean
+  /** bpe 模式下思考结束符 `</think>` 是否已喂入 cell.inc，本 step 至多一次。 */
+  thinkClosed: boolean
+  /** density 模式下 tool-call 参数反转义的悬空尾部。 */
   esc: UnescapeState
-  /** 已计入 name token 的工具调用 id，同一调用跨帧只计一次。 */
+  /** density 模式下已计入 name token 的工具调用 id，同一调用跨帧只计一次。 */
   nameCountedIds: Set<string>
   /** 本 step 累计估算输出 token，含已滑出窗口的样本，因此与 samples 不同步。 */
   totalTokens: number
@@ -170,6 +176,9 @@ const INITIAL_RATE_CELL = (): RateCell => ({
   lastSampleAt: 0,
   activeStreams: 0,
   inc: { ...EMPTY_INCREMENTAL },
+  dsml: new DsmlToolCallFormatter(),
+  seenReasoning: false,
+  thinkClosed: false,
   esc: { ...EMPTY_UNESCAPE },
   nameCountedIds: new Set<string>(),
   totalTokens: 0,
@@ -195,15 +204,61 @@ export class LiveTokenRateTracker {
         usageCell = INITIAL_RATE_CELL()
         this.cells.set(sessionId, usageCell)
       }
+      if (this.spec.tokenizerMode === 'bpe') this.flushDsmlClose(usageCell)
       usageCell.usageOutputTokens = chunk.usage.outputTokens
       return
     }
     if (!isDeltaChunk(chunk)) return
     const text = deltaText(chunk)
-    // 工具名 token 每个调用只计一次：DSH 的 llm/stream 对同一工具调用的每个 delta 帧都携带 name，
+    let cell = this.cells.get(sessionId)
+
+    if (this.spec.tokenizerMode === 'bpe') {
+      if (cell === undefined) {
+        cell = INITIAL_RATE_CELL()
+        this.cells.set(sessionId, cell)
+      }
+      let feedText = ''
+      if (chunk.type === 'tool-call-delta') {
+        const piece = cell.dsml.feed(String(chunk.id ?? ''), chunk.name, text)
+        if (piece.length > 0) {
+          if (cell.seenReasoning && !cell.thinkClosed) {
+            cell.thinkClosed = true
+            feedText = '</think>' + piece
+          } else {
+            feedText = piece
+          }
+        }
+      } else if (text.length > 0) {
+        if (chunk.type === 'reasoning-delta') {
+          cell.seenReasoning = true
+          feedText = text
+        } else {
+          if (cell.seenReasoning && !cell.thinkClosed) {
+            cell.thinkClosed = true
+            feedText = '</think>' + text
+          } else {
+            feedText = text
+          }
+        }
+      }
+      if (feedText.length === 0) return
+      // 停顿累计：相邻 delta 间隔达到阈值才算「卡住」，整个间隔计入累计停顿。
+      if (cell.lastSampleAt > 0 && timeMs - cell.lastSampleAt >= STALL_GRACE_MS) {
+        cell.stallMs += timeMs - cell.lastSampleAt
+      }
+      const r = incrementalFeed(cell.inc, feedText)
+      const tokensAdded = incrementalTotal(r.state) - incrementalTotal(cell.inc)
+      cell.inc = r.state
+      if (cell.firstSampleAt === 0) cell.firstSampleAt = timeMs
+      cell.totalTokens += tokensAdded
+      cell.samples.push({ time: timeMs, tokens: tokensAdded })
+      cell.lastSampleAt = timeMs
+      return
+    }
+
+    // density 模式工具名 token 每个调用只计一次：DSH 的 llm/stream 对同一工具调用的每个 delta 帧都携带 name，
     // 逐帧累加会把 name 重复计数，按工具调用 id 去重，仅首次出现计入。
     let nameTokens = 0
-    let cell = this.cells.get(sessionId)
     if (chunk.type === 'tool-call-delta') {
       const id = chunk.id
       const name = chunk.name
@@ -231,23 +286,24 @@ export class LiveTokenRateTracker {
       countText = r.text
       esc = r.state
     }
-    let inc = cell.inc
     if (countText.length > 0) {
-      if (this.spec.tokenizerMode === 'bpe') {
-        const r = incrementalFeed(inc, countText)
-        // 实时口径：取 total 增量，含尾段未定界 token，连续中文停在尾段时 added 恒 0
-        tokensAdded += incrementalTotal(r.state) - incrementalTotal(inc)
-        inc = r.state
-      } else {
-        tokensAdded += estimateTextTokens(countText, this.spec)
-      }
+      tokensAdded += estimateTextTokens(countText, this.spec)
     }
-    cell.inc = inc
     cell.esc = esc
     if (cell.firstSampleAt === 0) cell.firstSampleAt = timeMs
     cell.totalTokens += tokensAdded
     cell.samples.push({ time: timeMs, tokens: tokensAdded })
     cell.lastSampleAt = timeMs
+  }
+
+  /** 若全部已开始的工具调用均已闭合，补入容器闭标签 `</｜DSML｜ calls>` 到增量 BPE 通道。 */
+  private flushDsmlClose(cell: RateCell): void {
+    const tail = cell.dsml.closeContainer()
+    if (tail.length === 0) return
+    const r = incrementalFeed(cell.inc, tail)
+    const added = incrementalTotal(r.state) - incrementalTotal(cell.inc)
+    cell.inc = r.state
+    cell.totalTokens += added
   }
 
   /**
@@ -272,6 +328,9 @@ export class LiveTokenRateTracker {
       cell.usageOutputTokens = undefined
       cell.firstSampleAt = 0
       cell.inc = { ...EMPTY_INCREMENTAL }
+      cell.dsml = new DsmlToolCallFormatter()
+      cell.seenReasoning = false
+      cell.thinkClosed = false
       cell.esc = { ...EMPTY_UNESCAPE }
       cell.nameCountedIds = new Set<string>()
     }
@@ -285,7 +344,11 @@ export class LiveTokenRateTracker {
    */
   endStep(sessionId: string): void {
     const cell = this.cells.get(sessionId)
-    if (cell !== undefined) cell.activeStreams = Math.max(0, cell.activeStreams - 1)
+    if (cell === undefined) return
+    cell.activeStreams = Math.max(0, cell.activeStreams - 1)
+    if (cell.activeStreams === 0 && this.spec.tokenizerMode === 'bpe') {
+      this.flushDsmlClose(cell)
+    }
   }
 
   /**
