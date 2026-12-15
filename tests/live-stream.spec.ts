@@ -9,6 +9,8 @@
 import { describe, expect, it } from 'vitest'
 import { LiveTokenRateTracker, installHostLiveStream } from '../src/live-stream.ts'
 import { ESTIMATOR_DEFAULTS, type EstimatorSpec } from '../src/estimator.ts'
+import { estimateAssistantMessage } from '../src/settle.ts'
+import { tokenCount } from '../src/tokenizer/bpe.ts'
 import { ToolCallId, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 
 const SPEC: Readonly<EstimatorSpec> = { ...ESTIMATOR_DEFAULTS, tokenizerMode: 'density' }
@@ -301,6 +303,61 @@ describe('LiveTokenRateTracker', () => {
     const snap = t.snapshot(SESSION, 1100)
     expect(snap.tokensPerSecond).toBeDefined()
     expect(snap.tokensPerSecond!).toBeGreaterThan(0)
+  })
+
+  it('BPE 模式：实时通道逐帧 DSML 累计与结算态整段估算逐 token 一致', () => {
+    const t = new LiveTokenRateTracker(BPE_SPEC)
+    t.beginStep(SESSION, 1000)
+    const chunks: StreamChunk[] = [
+      { type: 'reasoning-delta', index: 0, text: '先读一下文件。' },
+      { type: 'text-delta', index: 1, text: '中文。' },
+      { type: 'tool-call-delta', index: 2, id: ToolCallId('call-1'), name: 'read', argumentsDelta: '{"file_' },
+      { type: 'tool-call-delta', index: 2, id: ToolCallId('call-1'), name: 'read', argumentsDelta: 'path": "C:\\\\tmp\\\\a.ts"}' },
+      { type: 'tool-call-delta', index: 3, id: ToolCallId('call-2'), name: 'pwsh', argumentsDelta: '{"command": "echo hi\\n", "timeout": 10}' },
+    ]
+    for (let i = 0; i < chunks.length; i += 1) {
+      t.fold(SESSION, chunks[i], 1100 + i * 20)
+    }
+    t.endStep(SESSION)
+    const liveTotal = t.snapshot(SESSION, 1200).outputTokens
+    const settled = estimateAssistantMessage({
+      stream: chunks.map((chunk, i) => ({ type: 'chunk', time: 1100 + i * 20, chunk })),
+    }, BPE_SPEC)
+    expect(liveTotal).toBe(settled.estimated)
+  })
+
+  it('BPE 模式：reasoning 到 text 经 </think> 切断 BPE 边界，实时与结算均等于整段 tokenCount', () => {
+    const t = new LiveTokenRateTracker(BPE_SPEC)
+    t.beginStep(SESSION, 1000)
+    const chunks: StreamChunk[] = [
+      { type: 'reasoning-delta', index: 0, text: 'a' },
+      { type: 'text-delta', index: 1, text: 'b' },
+    ]
+    t.fold(SESSION, chunks[0], 1100)
+    t.fold(SESSION, chunks[1], 1120)
+    t.endStep(SESSION)
+    const liveTotal = t.snapshot(SESSION, 1150).outputTokens
+    const settled = estimateAssistantMessage({
+      stream: chunks.map((chunk, i) => ({ type: 'chunk', time: 1100 + i * 20, chunk })),
+    }, BPE_SPEC)
+    expect(liveTotal).toBe(tokenCount('a</think>b'))
+    expect(settled.estimated).toBe(tokenCount('a</think>b'))
+  })
+
+  it('BPE 模式：工具调用中途打断时实时与结算口径一致，均不补未生成闭标签', () => {
+    const t = new LiveTokenRateTracker(BPE_SPEC)
+    t.beginStep(SESSION, 1000)
+    const chunks: StreamChunk[] = [
+      { type: 'tool-call-delta', index: 0, id: ToolCallId('call-1'), name: 'read', argumentsDelta: '{"a": 1' },
+    ]
+    t.fold(SESSION, chunks[0], 1100)
+    t.endStep(SESSION)
+    const liveTotal = t.snapshot(SESSION, 1150).outputTokens
+    const settled = estimateAssistantMessage({
+      stream: chunks.map((chunk, i) => ({ type: 'chunk', time: 1100 + i * 20, chunk })),
+    }, BPE_SPEC)
+    expect(liveTotal).toBe(settled.estimated)
+    expect(liveTotal).toBe(tokenCount('\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="read">\n<｜DSML｜ parameter name="a" string="false">1'))
   })
 })
 /**

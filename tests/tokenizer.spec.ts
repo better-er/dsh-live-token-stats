@@ -87,10 +87,9 @@ describe('splitWithAdded 分段', () => {
     expect(segs.every((s) => s.kind === 'bpe')).toBe(true)
   })
 
-  it('非特殊 added token 即 response 命中后仍按 bpe 段处理', () => {
-    const segs = splitWithAdded(' response')
-    expect(segs.map((s) => s.kind)).toEqual(['bpe'])
-    expect(encodeText(' response')).toEqual([4256]) // BPE 的 Ġresponse，非 128822
+  it('非特殊 added token 如 ｜DSML｜ 与 </think> 同样按独占 id 输出，与 HF tokenizers 一致', () => {
+    expect(encodeText('<｜DSML｜ calls>')).toEqual([30, 128825, 10699, 32])
+    expect(encodeText('</think>')).toEqual([128822])
   })
 
   it('相邻占位符连续出现各成一段', () => {
