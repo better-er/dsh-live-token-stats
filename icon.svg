@@ -1,0 +1,17 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="live-token-arc" x1="7" y1="22" x2="29" y2="12" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3F77D8" />
+      <stop offset="0.58" stop-color="#67C7FE" />
+      <stop offset="1" stop-color="#41E1AC" />
+    </linearGradient>
+    <linearGradient id="live-token-needle" x1="18" y1="22" x2="25" y2="14" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#AA9AE6" />
+      <stop offset="1" stop-color="#7A71CC" />
+    </linearGradient>
+  </defs>
+  <path d="M7.5 23.5a10.5 10.5 0 1 1 21 0" stroke="url(#live-token-arc)" stroke-width="4" stroke-linecap="round" />
+  <path d="M18 22.5 23.4 15.8" stroke="url(#live-token-needle)" stroke-width="2.8" stroke-linecap="round" />
+  <circle cx="18" cy="22.5" r="3" fill="#67C7FE" />
+  <circle cx="18" cy="22.5" r="1.2" fill="#FFFFFF" />
+</svg>
