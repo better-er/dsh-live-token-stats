@@ -111,8 +111,8 @@ dsh plugin --profile web remove dsh-live-token-stats
 - **CI**：`.github/workflows/ci.yml` 在 `main` 的 push 与所有 PR 上自动执行 `typecheck → test → build`，全绿是合并门槛。
 - **CD**：`.github/workflows/release.yml` 在推送 `vX.Y.Z` tag 如 `v0.3.0` 时自动发布——凭 tag 号更新 `package.json` 版本并回写 main、构建、发布到 npm、并生成 GitHub Release 草稿人工确认。npm 发布走 Trusted Publishing，需先在 npm 侧把此仓库的 Actions 绑定到对应包，无需 `NPM_TOKEN` secret。
 
-## License
+## 许可
 
-[MIT](./LICENSE)
+本项目采用 [MITNC-1.0](./LICENSE)，允许修改、分发和商用。授权范围不包括 Anthropic 及第 2 条列明的其他主体。 [NOTICE](./NOTICE) 列出的第三方贡献沿用原 MIT 许可。
 
 [![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
