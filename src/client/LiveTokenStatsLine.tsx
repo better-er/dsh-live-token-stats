@@ -16,7 +16,7 @@
  * @module dsh-live-token-stats/client
  */
 
-import { Fragment, memo, useEffect, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { CSSProperties, ReactNode, RefObject } from 'react'
 import {
@@ -31,6 +31,13 @@ import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/clie
 import type {} from '@deepseek-ai/dsh-session-stats/client'
 import type { LiveTokenStatsProjection } from '../projection.ts'
 import { usePatchActivityTps } from './patchActivityTps.ts'
+import {
+  INITIAL_PILL_WIDTH_STATE,
+  PILL_PADDING_X,
+  observePillWidth,
+  shrinkPillWidth,
+  type PillWidthState,
+} from './pillWidth.ts'
 
 /** 一个统计指标：详情面板里的一行，也是外显胶囊的候选。 */
 interface StatItem {
@@ -77,17 +84,22 @@ export function formatInt(n: number): string {
   return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }
 
-/** 100 tok/s 以下保留一位小数的 TPS。 */
+/**
+ * TPS 一律保留一位小数：53.0 / 123.4。
+ *
+ * 不再按 100 分档取整、也不吞掉 `.0`：整数位与小数位都固定后，读数在 99.9 ↔ 100.0
+ * 附近和整数值上不再反复跳宽，胶囊宽度只剩整数位数带来的变化（由高水位线吸收）。
+ */
 export function formatTps(v: number): string {
   if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return ''
-  return v < 100 ? String(Math.round(v * 10) / 10) : String(Math.round(v))
+  return v.toFixed(1)
 }
 
-/** 紧凑时长：45.2s / 2m42s。 */
+/** 紧凑时长：秒级固定一位小数（45.2s），满分钟用 2m42s。 */
 export function formatDuration(ms: number): string {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return ''
   const s = ms / 1000
-  if (s < 60) return `${Math.round(s * 10) / 10}s`
+  if (s < 60) return `${s.toFixed(1)}s`
   const whole = Math.round(s)
   return `${Math.floor(whole / 60)}m${whole % 60}s`
 }
@@ -186,6 +198,8 @@ export const LiveTokenStatsLine = memo(function LiveTokenStatsLine({
   const lastSettled = live?.lastSettled ?? null
   const liveSnap = useLiveSnapshot(sessionId, active !== null)
   const generating = liveSnap?.generating === true
+  // 会话仍在进行（step 未结束或仍在生成）：胶囊高度维持高水位，不收缩，避免每个 step 的等待/工具阶段来回跳宽。
+  const busy = active !== null || generating
   const firstTokenDelay = liveSnap?.firstTokenDelayMs
   const liveRate = liveSnap?.tokensPerSecond
   const stallMs = liveSnap?.stallMs ?? 0
@@ -258,7 +272,7 @@ export const LiveTokenStatsLine = memo(function LiveTokenStatsLine({
   if (items.length === 0) {
     // 空态占位：没有任何 step 数据时也渲染一行，让用户能确认插件还活着。
     // 会话刚打开且从未产生过任何 step 时，投影里 active 与 lastSettled 均为空。
-    return <LiveStatsPill containerRef={containerRef} items={[{ label: '空闲', value: '发起对话后显示实时速度 / 输出 / 首字延迟' }]} detailed={false} />
+    return <LiveStatsPill containerRef={containerRef} sessionId={sessionId} busy={busy} items={[{ label: '空闲', value: '发起对话后显示实时速度 / 输出 / 首字延迟' }]} detailed={false} />
   }
 
   // 外显固定两个槽位：上格在生成中是实时速度或首字延迟，空闲时给上次结算的平均速度；下格是输出。
@@ -292,7 +306,7 @@ export const LiveTokenStatsLine = memo(function LiveTokenStatsLine({
     summary.push({ label: '输出', value: `${liveSnap?.exact === true ? '' : '~'}${formatInt(liveSnap?.outputTokens ?? 0)} token` })
   }
 
-  return <LiveStatsPill containerRef={containerRef} items={items} headline={summary} detailed={true} />
+  return <LiveStatsPill containerRef={containerRef} sessionId={sessionId} busy={busy} items={items} headline={summary} detailed={true} />
 })
 
 /**
@@ -319,12 +333,18 @@ const ANCHOR_STYLE: CSSProperties = {
   minWidth: 0,
 }
 
-/** 胶囊样式：照抄原生 bOPqQW_pill，并补上 button 元素自身的复位。 */
+/**
+ * 胶囊样式：照抄原生 bOPqQW_pill，并补上 button 元素自身的复位。
+ *
+ * 这里不写死 `minWidth`：下限由组件按内容自然宽度实测维护（见 pillWidth.ts），
+ * 字体、字号与超大数字都能自动适配。内容短于当前下限时按钮里会留出空白，
+ * 用 `justifyContent: 'center'` 让图标与读数居中，宽窄切换时视觉重心不动。
+ */
 const PILL_STYLE: CSSProperties = {
   boxSizing: 'border-box',
   display: 'inline-flex',
   alignItems: 'center',
-  gap: '6px',
+  justifyContent: 'center',
   maxWidth: '100%',
   padding: '1px 8px',
   border: 'none',
@@ -334,6 +354,21 @@ const PILL_STYLE: CSSProperties = {
   color: 'var(--dsw-alias-label-tertiary)',
   fontVariantNumeric: 'tabular-nums',
   whiteSpace: 'nowrap',
+}
+
+/**
+ * 胶囊内层：图标与文本标签的唯一 flex 子项，宽度即内容自然宽度。
+ *
+ * 测量时量它而不是按钮本身：按钮带动态 `minWidth`，内容变短时按钮宽度仍停在高水位，
+ * 直接量按钮只能得到下限、无法知道内容已经变窄。内层不随按钮余量拉伸，始终是内容实宽；
+ * 窄屏下按钮被 `maxWidth: 100%` 限制时它仍可收缩，标签照旧单行省略。
+ */
+const INNER_STYLE: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  minWidth: 0,
+  maxWidth: '100%',
 }
 
 /** 悬停与展开态：照抄原生 button.bOPqQW_pill 的 hover 与 aria-expanded。 */
@@ -486,15 +521,21 @@ const SUMMARY_COUNT = 2
 
 /**
  * 外显胶囊加点击详情。
- * @param props 全部读数，以及是否可展开详情；空态占位行不可展开。
+ * @param props 全部读数，以及是否可展开详情；空态占位行不可展开，也不参与宽度测量。
  */
 const LiveStatsPill = memo(function LiveStatsPill({
   containerRef,
+  sessionId,
+  busy,
   items,
   headline,
   detailed,
 }: {
   containerRef: RefObject<HTMLDivElement>
+  /** 所属会话；切换会话时重置宽度高水位。 */
+  sessionId: string
+  /** 会话仍在进行（step 未结束或仍在生成）：为 true 时不允许收缩，只响应变宽。 */
+  busy: boolean
   items: StatItem[]
   /** 外显的两个槽位；缺省时退回 items 的前两个。 */
   headline?: StatItem[]
@@ -502,8 +543,14 @@ const LiveStatsPill = memo(function LiveStatsPill({
 }) {
   const [open, setOpen] = useState(false)
   const [hovered, setHovered] = useState(false)
+  /** 当前宽度下限（px）；0 表示尚未测量或处于空态占位。 */
+  const [minWidth, setMinWidth] = useState(0)
   const rootRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
+  const innerRef = useRef<HTMLSpanElement | null>(null)
+  const widthStateRef = useRef<PillWidthState>(INITIAL_PILL_WIDTH_STATE)
+  const resetKeyRef = useRef('')
+  const shrinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const expanded = detailed && open
   useDismissOnOutsidePointer(rootRef, expanded, setOpen, panelRef)
 
@@ -516,8 +563,15 @@ const LiveStatsPill = memo(function LiveStatsPill({
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [expanded])
 
+  // 卸载时清掉等待中的收缩定时器。
+  useEffect(() => () => {
+    if (shrinkTimerRef.current !== null) clearTimeout(shrinkTimerRef.current)
+  }, [])
+
   const shown = headline ?? items.slice(0, SUMMARY_COUNT)
   const head = shown[0]
+  // 外显读数文本的稳定指纹：值或顺序变一次，才需要重新量一次宽度。
+  const shownKey = shown.map((item) => item.value).join('\u0000')
   const summary = shown.map((item, i) => (
     <Fragment key={item.label + i}>
       {i > 0 && <span aria-hidden="true" style={SEP_STYLE}>·</span>}
@@ -525,13 +579,64 @@ const LiveStatsPill = memo(function LiveStatsPill({
     </Fragment>
   ))
 
+  // 宽度高水位：以内层实测自然宽度为下限；更宽立刻抬高，更短则等保持期后收缩一次。
+  useLayoutEffect(() => {
+    const resetKey = `${sessionId}\u0000${String(detailed)}`
+    if (resetKeyRef.current !== resetKey) {
+      resetKeyRef.current = resetKey
+      if (shrinkTimerRef.current !== null) {
+        clearTimeout(shrinkTimerRef.current)
+        shrinkTimerRef.current = null
+      }
+      widthStateRef.current = INITIAL_PILL_WIDTH_STATE
+      setMinWidth(0)
+    }
+    // 空态占位行（detailed=false）的长文案不代表真实读数：不测量，也不用下限撑宽。
+    if (!detailed) return
+    const inner = innerRef.current
+    if (inner === null) return
+    const natural = Math.ceil(inner.getBoundingClientRect().width) + PILL_PADDING_X
+    const now = performance.now()
+    const allowShrink = !busy
+    const update = observePillWidth(widthStateRef.current, natural, now, allowShrink)
+    widthStateRef.current = update.state
+    if (update.minWidth !== undefined) setMinWidth(update.minWidth)
+    if (update.shrinkAt === undefined) {
+      if (shrinkTimerRef.current !== null) {
+        clearTimeout(shrinkTimerRef.current)
+        shrinkTimerRef.current = null
+      }
+      return
+    }
+    if (shrinkTimerRef.current === null) {
+      const schedule = (delay: number): void => {
+        shrinkTimerRef.current = setTimeout(() => {
+          shrinkTimerRef.current = null
+          const result = shrinkPillWidth(widthStateRef.current, performance.now(), allowShrink)
+          widthStateRef.current = result.state
+          if (result.minWidth !== undefined) setMinWidth(result.minWidth)
+          if (result.shrinkAt !== undefined) schedule(Math.max(16, result.shrinkAt - performance.now()))
+        }, Math.max(0, delay))
+      }
+      schedule(update.shrinkAt - now)
+    }
+  }, [sessionId, detailed, busy, shownKey])
+
+  const buttonStyle: CSSProperties = {
+    ...TRIGGER_ANCHOR_STYLE,
+    ...PILL_STYLE,
+    ...(hovered || expanded ? PILL_ACTIVE_STYLE : undefined),
+    // `min(px, 100%)` 让窄容器仍可压到可用宽度，不会因下限溢出；其余情况就是高水位本身。
+    ...(detailed && minWidth > 0 ? { minWidth: `min(${minWidth}px, 100%)` } : undefined),
+  }
+
   return (
     <div ref={containerRef} data-dsh-live-token-stats="true" style={ROOT_STYLE}>
       <span style={ANCHOR_STYLE}>
         <button
           ref={rootRef}
           type="button"
-          style={{ ...TRIGGER_ANCHOR_STYLE, ...(hovered || expanded ? { ...PILL_STYLE, ...PILL_ACTIVE_STYLE } : PILL_STYLE) }}
+          style={buttonStyle}
           aria-haspopup={detailed ? 'dialog' : undefined}
           aria-expanded={detailed ? expanded : undefined}
           aria-label={items.map((item) => item.label + ' ' + item.value).join('，')}
@@ -539,8 +644,10 @@ const LiveStatsPill = memo(function LiveStatsPill({
           onMouseEnter={detailed ? () => setHovered(true) : undefined}
           onMouseLeave={detailed ? () => setHovered(false) : undefined}
         >
-          <span style={ICON_STYLE} aria-hidden="true">{iconFor(head?.label ?? '')}</span>
-          <span style={LABEL_STYLE}>{summary}</span>
+          <span ref={innerRef} style={INNER_STYLE}>
+            <span style={ICON_STYLE} aria-hidden="true">{iconFor(head?.label ?? '')}</span>
+            <span style={LABEL_STYLE}>{summary}</span>
+          </span>
         </button>
       </span>
       {expanded && createPortal(
