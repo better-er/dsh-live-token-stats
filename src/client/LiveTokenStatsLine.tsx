@@ -77,17 +77,17 @@ export function formatInt(n: number): string {
   return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }
 
-/** 100 tok/s 以下保留一位小数的 TPS。 */
+/** 固定保留一位小数的 TPS，避免整数值吞掉小数位及 100 上下切换取整造成宽度跳变。 */
 export function formatTps(v: number): string {
   if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return ''
-  return v < 100 ? String(Math.round(v * 10) / 10) : String(Math.round(v))
+  return v.toFixed(1)
 }
 
-/** 紧凑时长：45.2s / 2m42s。 */
+/** 紧凑时长：秒级固定保留一位小数，如 45.0s；满分钟用 2m42s。 */
 export function formatDuration(ms: number): string {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return ''
   const s = ms / 1000
-  if (s < 60) return `${Math.round(s * 10) / 10}s`
+  if (s < 60) return `${s.toFixed(1)}s`
   const whole = Math.round(s)
   return `${Math.floor(whole / 60)}m${whole % 60}s`
 }
@@ -261,11 +261,13 @@ export const LiveTokenStatsLine = memo(function LiveTokenStatsLine({
     return <LiveStatsPill containerRef={containerRef} items={[{ label: '空闲', value: '发起对话后显示实时速度 / 输出 / 首字延迟' }]} detailed={false} />
   }
 
-  // 外显固定两个槽位：上格在生成中是实时速度或首字延迟，空闲时给上次结算的平均速度；下格是输出。
-  // 不跟着 items 的顺序走，否则同一个位置会一会儿是速度一会儿是停顿，宽度来回换人。
+  // 外显固定两个槽位：上格在生成中依次取实时速度、已停顿或首字延迟，空闲时给上次结算的平均速度；下格是输出。
+  // 已出首字且速率超窗过期时切到暂停图标加累计停顿，与详情面板口径一致，避免回退成静态首字延迟。
   const summary: StatItem[] = []
   if (liveRate !== undefined) {
     summary.push({ label: '实时速度', value: `~${formatTps(liveRate)} tok/s` })
+  } else if (generating && firstTokenDelay !== undefined && stallMs > 0) {
+    summary.push({ label: '已停顿', value: formatDuration(stallMs) })
   } else if (generating || waiting) {
     let ttft: string | undefined
     if (firstTokenDelay !== undefined) {
