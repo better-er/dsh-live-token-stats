@@ -438,4 +438,30 @@ describe('installHostLiveStream 的 llm/stream 拦截与流归还', () => {
     await second.return?.()
     expect(tracker.snapshot(SESSION).generating).toBe(false)
   })
+
+  it('带 purpose 的辅助请求直接透传，不创建也不污染追踪快照', async () => {
+    const { tracker, intercept } = install()
+    const auxOptions = { ...OPTIONS, purpose: 'session-title' } as unknown as GenerateOptions
+    const seen: StreamChunk[] = []
+    for await (const chunk of intercept(auxOptions, () => tenTokenChunks(2))) {
+      seen.push(chunk)
+    }
+    expect(seen).toHaveLength(2)
+    expect(tracker.snapshot(SESSION).updatedAt).toBe(0)
+    expect(tracker.snapshot(SESSION).outputTokens).toBe(0)
+    expect(tracker.snapshot(SESSION).generating).toBe(false)
+  })
+
+  it('无 sessionId 的请求直接透传，不写入伪会话', async () => {
+    const { tracker, intercept } = install()
+    const noSessionOptions = { ...OPTIONS, sessionId: undefined } as GenerateOptions
+    const seen: StreamChunk[] = []
+    for await (const chunk of intercept(noSessionOptions, () => tenTokenChunks(2))) {
+      seen.push(chunk)
+    }
+    expect(seen).toHaveLength(2)
+    expect(tracker.snapshot('undefined').updatedAt).toBe(0)
+    expect(tracker.snapshot('undefined').outputTokens).toBe(0)
+    expect(tracker.snapshot('undefined').generating).toBe(false)
+  })
 })

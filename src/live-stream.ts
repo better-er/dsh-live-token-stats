@@ -307,10 +307,10 @@ export class LiveTokenRateTracker {
   }
 
   /**
-   * 每次 llm/stream 拦截到就调用。同一会话的模型输出会被拆成多条 llm/stream 且时间交错，
-   * 前缀/预热流与主内容流重叠，若每条都重置 cell，前缀流的 endStep 会误杀仍在流的主内容流。
-   * 因此用存活流计数建模：首条流从 0 起算，全新 step 才全量重置；后续并存流只递增计数，
-   * 保留已在累积的主内容样本，计数归零才视为生成结束。startAt 为拦截时刻，TTFT 由此起算。
+   * 每次主对话 llm/stream 拦截到就调用。带 purpose 的辅助请求已在拦截器入口过滤。
+   * 这里仍保留存活流计数作为生成态判定，并对未按契约填写 purpose 的并存流兜底：
+   * 首条流从 0 起算并全量重置 cell，后续并存流只递增计数，计数归零才视为生成结束。
+   * startAt 为拦截时刻，TTFT 由此起算。
    */
   beginStep(sessionId: string, startAt: number): void {
     let cell = this.cells.get(sessionId)
@@ -593,6 +593,10 @@ export function installHostLiveStream(
   const offStream = ctx.on(
     'llm/stream',
     (options: GenerateOptions, next: () => AsyncIterable<StreamChunk>) => {
+      // 跳过带 purpose 的辅助请求，如自动起标题，避免与同会话主对话流混算。
+      if (options.sessionId === undefined || (options as { purpose?: unknown }).purpose !== undefined) {
+        return next()
+      }
       const sessionId = String(options.sessionId)
       // 拦截到 llm/stream 的时刻约等于请求发出时刻，作为本 step 起点与 TTFT 起算点。
       tracker.beginStep(sessionId, Date.now())
